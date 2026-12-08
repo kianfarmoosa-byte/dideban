@@ -1,0 +1,18 @@
+[
+  {
+    "id": "L1",
+    "title": "نمونه آموزشی محلی",
+    "file": "local_notice.html",
+    "publisher": "نمونه آموزشی",
+    "level": "primary",
+    "pub": "",
+    "url": "https://example.org/local-tutorial",
+    "selector": {
+      "html_id": "notice"
+    },
+    "locator": "notice",
+    "observed_at": "2026-12-08T08:00:00Z",
+    "public_and_permitted": true,
+    "basis": "نمونه ساختگی خود برنامه، صرفاً برای آزمون"
+  }
+]

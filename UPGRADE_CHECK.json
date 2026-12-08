@@ -1,0 +1,18 @@
+{
+  "live": {
+    "legacy_doc_count": 1,
+    "frozen_alert_count": 1,
+    "all_old_records_unchanged": true,
+    "backup_row_equality": true,
+    "repeat_startup_created_no_second_backup": true,
+    "sqlite_integrity": "ok"
+  },
+  "demo": {
+    "legacy_doc_count": 26,
+    "frozen_alert_count": 1,
+    "all_old_records_unchanged": true,
+    "backup_row_equality": true,
+    "repeat_startup_created_no_second_backup": true,
+    "sqlite_integrity": "ok"
+  }
+}

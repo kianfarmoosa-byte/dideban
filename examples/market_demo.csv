@@ -1,0 +1,12 @@
+dataset,commodity,direction,market,period,frequency,measure,unit,value,published,url
+IME-session-example,سیمان,export,تالار صادراتی کیش,2026-12-01,week_session,offer,t,105290,2026-12-01,https://www.irib-news.ir/fa/news/5981615/عرضه-573-هزار-تن-انواع-محصول-در-بورس-کالا
+IME-session-example,عایق رطوبتی,export,تالار صادراتی کیش,2026-12-01,week_session,offer,t,566,2026-12-01,https://www.irib-news.ir/fa/news/5981615/عرضه-573-هزار-تن-انواع-محصول-در-بورس-کالا
+IME-session-example,قیر,export,تالار صادراتی کیش,2026-12-01,week_session,offer,t,19921,2026-12-01,https://www.irib-news.ir/fa/news/5981615/عرضه-573-هزار-تن-انواع-محصول-در-بورس-کالا
+IME-session-example,مواد شیمیایی,export,تالار صادراتی کیش,2026-12-01,week_session,offer,t,1508,2026-12-01,https://www.irib-news.ir/fa/news/5981615/عرضه-573-هزار-تن-انواع-محصول-در-بورس-کالا
+IME-session-example,کلینکر,export,تالار صادراتی کیش,2026-12-01,week_session,offer,t,52950,2026-12-01,https://www.irib-news.ir/fa/news/5981615/عرضه-573-هزار-تن-انواع-محصول-در-بورس-کالا
+IME-session-example,گوگرد,export,تالار صادراتی کیش,2026-12-01,week_session,offer,t,10000,2026-12-01,https://www.irib-news.ir/fa/news/5981615/عرضه-573-هزار-تن-انواع-محصول-در-بورس-کالا
+IME-session-example,سیمان,export,تالار صادراتی کیش,2026-12-08,week_session,offer,t,22000,2026-12-08,https://www.irib-news.ir/fa/news/5988279/امروز-عرضه-413-هزار-و-499-تن-انواع-محصول-در-بورس-کالا
+IME-session-example,عایق رطوبتی,export,تالار صادراتی کیش,2026-12-08,week_session,offer,t,26,2026-12-08,https://www.irib-news.ir/fa/news/5988279/امروز-عرضه-413-هزار-و-499-تن-انواع-محصول-در-بورس-کالا
+IME-session-example,فولاد,export,تالار صادراتی کیش,2026-12-08,week_session,offer,t,5000,2026-12-08,https://www.irib-news.ir/fa/news/5988279/امروز-عرضه-413-هزار-و-499-تن-انواع-محصول-در-بورس-کالا
+IME-session-example,قیر,export,تالار صادراتی کیش,2026-12-08,week_session,offer,t,27879,2026-12-08,https://www.irib-news.ir/fa/news/5988279/امروز-عرضه-413-هزار-و-499-تن-انواع-محصول-در-بورس-کالا
+IME-session-example,کلینکر,export,تالار صادراتی کیش,2026-12-08,week_session,offer,t,5800,2026-12-08,https://www.irib-news.ir/fa/news/5988279/امروز-عرضه-413-هزار-و-499-تن-انواع-محصول-در-بورس-کالا
