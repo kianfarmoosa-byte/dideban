@@ -54,6 +54,11 @@ CREATE TABLE IF NOT EXISTS jobs(
   total INTEGER DEFAULT 0, done INTEGER DEFAULT 0, new_posts INTEGER DEFAULT 0,
   seen_posts INTEGER DEFAULT 0, current TEXT DEFAULT '', pages INTEGER DEFAULT 0,
   error TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS job_items(
+  job_id INTEGER NOT NULL, username TEXT NOT NULL, state TEXT DEFAULT 'pending',
+  before_id INTEGER DEFAULT 0, pages INTEGER DEFAULT 0, posts INTEGER DEFAULT 0,
+  error TEXT DEFAULT '', finished TEXT DEFAULT '',
+  PRIMARY KEY(job_id, username));
 '''
 
 SHEET_BAD = re.compile(r'[\[\]\*\?/\\:]')
@@ -165,43 +170,43 @@ def channel_title(page, username):
     return ihtml.unescape(m.group(1)).strip() if m else ''
 
 
-def fetch_channel(username, since_id=0, full=False, progress=None):
-    """Pull a channel's public preview.
+def fetch_channel(username, since_id=0, full=False, start_before=0, on_page=None):
+    """Walk a channel's public preview from the newest post downwards.
 
-    full=False  -> stop after reaching posts we already have (fast update)
-    full=True   -> walk the whole history with ?before= pagination
-    Returns (posts, title, note). Raises RuntimeError when unavailable.
+    Since Telegram's ?before=<id> serves only posts older than that id,
+    start_before resumes exactly where an interrupted run stopped, and pages
+    already stored are never requested again.
+
+    on_page(fresh_posts, oldest_id_on_page, pages) is called after every page
+    so the caller can persist posts and a resume point immediately.
+    Returns (pages, title, truncated).
     """
     url = f'{BASE}/s/{username}'
-    page, final, status = _get(url)
-    if '/s/' not in _path(final):
-        raise RuntimeError('this channel has no public web preview '
-                           '(private channel, group or bot account)')
-    posts = parse_posts(page, username)
-    if not posts:
-        raise RuntimeError('public preview returned no posts')
-    title = channel_title(page, username)
-    seen = {p['post_id'] for p in posts}
-    reached_known = since_id and min(seen) <= since_id
-    pages = 1
-    while not reached_known and pages < MAX_PAGES:
-        before = min(seen)
-        time.sleep(PAGE_SLEEP)
-        more, _, _ = _get(f'{url}?before={before}')
-        chunk = parse_posts(more, username)
+    before = int(start_before or 0)
+    seen = set()
+    title = ''
+    pages = 0
+    while pages < MAX_PAGES:
+        html, final, _ = _get(f'{url}?before={before}' if before else url)
+        if pages == 0 and '/s/' not in _path(final):
+            raise RuntimeError('this channel has no public web preview '
+                               '(private channel, group or bot account)')
+        if not title:
+            title = channel_title(html, username)
+        chunk = parse_posts(html, username)
         fresh = [p for p in chunk if p['post_id'] not in seen]
         if not fresh:
             break
-        posts.extend(fresh)
         seen.update(p['post_id'] for p in fresh)
         pages += 1
-        if since_id and min(seen) <= since_id:
+        oldest = min(p['post_id'] for p in chunk)
+        if on_page:
+            on_page(fresh, oldest, pages)
+        if since_id and oldest <= since_id:
             break
-        if progress:
-            progress(len(seen), pages)
-    posts.sort(key=lambda x: x['post_id'])
-    truncated = pages >= MAX_PAGES
-    return posts, title, f'{pages} page(s)', truncated
+        before = oldest
+        time.sleep(PAGE_SLEEP)
+    return pages, title, pages >= MAX_PAGES
 
 
 def _path(url):
@@ -245,90 +250,165 @@ def known_max(path, username):
 
 
 def sync(path, channels=None, full=False):
-    """Pull channels sequentially; returns (new, seen, errors)."""
-    targets = channels or CHANNELS
-    new = seen = 0
+    """Pull channels sequentially (blocking); returns (new, seen, errors)."""
+    new = 0
     errors = {}
-    for user in targets:
+    for user in (channels or CHANNELS):
         try:
-            posts, title, note, truncated = fetch_channel(
-                user, since_id=0 if full else known_max(path, user), full=full)
-            if posts:
-                save_posts(path, user, posts, title)
+            pages, title, truncated = fetch_channel(
+                user, since_id=0 if full else known_max(path, user), full=full,
+                on_page=lambda fresh, oldest, pages, _u=user: save_posts(path, _u, fresh))
+            if title:
+                with connect(path) as db:
+                    db.execute('UPDATE channels SET title=? WHERE username=?', (title, user))
             if truncated:
                 with connect(path) as db:
                     db.execute('UPDATE channels SET last_error=? WHERE username=?',
-                               (f'only the newest {len(posts)} posts were readable '
-                                '(page cap reached)', user))
-            new += len(posts)
-            seen += len(posts)
+                               ('only the newest posts were readable (page cap reached)', user))
+            with connect(path) as db:
+                new += db.execute('SELECT count(*) FROM posts WHERE username=?', (user,)).fetchone()[0]
         except Exception as e:                      # noqa: BLE001 - report per channel
             errors[user] = str(e)[:300]
             mark_error(path, user, str(e))
         time.sleep(CHANNEL_SLEEP)
-    return new, seen, errors
+    return new, new, errors
+
+
+_ACTIVE = set()
+_LOCK = threading.Lock()
+
+
+def _spawn(path, job, full):
+    """Start one worker thread per job, never two for the same job."""
+    with _LOCK:
+        if job in _ACTIVE:
+            return False
+        _ACTIVE.add(job)
+    threading.Thread(target=_run_job, args=(path, job, full),
+                     name=f'tg-job-{job}', daemon=True).start()
+    return True
+
+
+def _run_job(path, job, full):
+    """Process the job's channels in order, skipping those already finished."""
+    try:
+        with connect(path) as db:
+            db.execute("UPDATE jobs SET state='running', finished=NULL WHERE id=?", (job,))
+            items = [dict(r) for r in db.execute(
+                'SELECT * FROM job_items WHERE job_id=? ORDER BY rowid', (job,))]
+        errors = []
+        for item in items:
+            user = item['username']
+            if item['state'] == 'done':       # finished before the restart: skip
+                continue
+            since = 0 if full else known_max(path, user)
+            base_pages = item['pages'] or 0
+            with connect(path) as db:
+                db.execute("UPDATE job_items SET state='running' WHERE job_id=? AND username=?",
+                           (job, user))
+                db.execute('UPDATE jobs SET current=?, pages=? WHERE id=?', (user, base_pages, job))
+
+            def on_page(fresh, oldest, pages, _u=user, _base=base_pages):
+                save_posts(path, _u, fresh)
+                with connect(path) as db:
+                    db.execute('UPDATE job_items SET before_id=?, pages=?, posts=posts+? '
+                               'WHERE job_id=? AND username=?',
+                               (oldest, _base + pages, len(fresh), job, _u))
+                    db.execute('UPDATE jobs SET pages=? WHERE id=?', (_base + pages, job))
+            try:
+                pages, title, truncated = fetch_channel(
+                    user, since_id=since, full=full,
+                    start_before=item['before_id'], on_page=on_page)
+                if title:
+                    with connect(path) as db:
+                        db.execute('UPDATE channels SET title=? WHERE username=?', (title, user))
+                if truncated:
+                    with connect(path) as db:
+                        db.execute('UPDATE channels SET last_error=? WHERE username=?',
+                                   ('only the newest posts were readable (page cap reached)', user))
+                with connect(path) as db:
+                    db.execute("UPDATE job_items SET state='done', finished=? "
+                               'WHERE job_id=? AND username=?', (now(), job, user))
+            except Exception as e:                  # noqa: BLE001
+                errors.append(f'{user}: {e}'[:300])
+                mark_error(path, user, str(e))
+                with connect(path) as db:
+                    db.execute("UPDATE job_items SET state='failed', error=? "
+                               'WHERE job_id=? AND username=?', (str(e)[:300], job, user))
+            with connect(path) as db:
+                done = db.execute("SELECT count(*) FROM job_items WHERE job_id=? "
+                                  "AND state IN ('done','failed')", (job,)).fetchone()[0]
+                posts = db.execute('SELECT coalesce(sum(posts),0) FROM job_items '
+                                   'WHERE job_id=?', (job,)).fetchone()[0]
+                db.execute('UPDATE jobs SET done=?, new_posts=?, seen_posts=? WHERE id=?',
+                           (done, posts, posts, job))
+            time.sleep(CHANNEL_SLEEP)
+        with connect(path) as db:
+            db.execute('UPDATE jobs SET state=?, finished=?, current=?, error=? WHERE id=?',
+                       ('done_with_errors' if errors else 'done', now(), '',
+                        '; '.join(errors)[:1000], job))
+    except Exception as e:                          # noqa: BLE001
+        with connect(path) as db:
+            db.execute("UPDATE jobs SET state='failed', finished=?, error=? WHERE id=?",
+                       (now(), str(e)[:800], job))
+    finally:
+        with _LOCK:
+            _ACTIVE.discard(job)
 
 
 def start_job(path, full=False, channels=None):
-    """Run a pull in a background thread, tracking progress in the jobs table."""
+    """Create a resumable background pull and start it."""
+    targets = list(channels or CHANNELS)
     with connect(path) as db:
+        running = db.execute("SELECT id FROM jobs WHERE state='running' "
+                             'ORDER BY id LIMIT 1').fetchone()
+        if running:
+            raise ValueError(f'کار #{running[0]} هنوز در حال اجراست؛ تا پایان آن صبر کن.')
         cur = db.execute('INSERT INTO jobs(mode,state,started,total) VALUES(?,?,?,?)',
-                         ('full' if full else 'update', 'running', now(),
-                          len(channels or CHANNELS)))
+                         ('full' if full else 'update', 'running', now(), len(targets)))
         job = cur.lastrowid
-
-    def run():
-        try:
-            new = 0
-            errors = {}
-            done = 0
-            for user in (channels or CHANNELS):
-                with connect(path) as db:
-                    db.execute('UPDATE jobs SET current=?, pages=0 WHERE id=?', (user, job))
-
-                def progress(found, pages, _user=user, _new=new):
-                    with connect(path) as db:
-                        db.execute('UPDATE jobs SET seen_posts=?, pages=?, current=? WHERE id=?',
-                                   (found, pages, _user, job))
-                try:
-                    posts, title, note, truncated = fetch_channel(
-                        user, since_id=0 if full else known_max(path, user),
-                        full=full, progress=progress)
-                    if posts:
-                        save_posts(path, user, posts, title)
-                    if truncated:
-                        with connect(path) as db:
-                            db.execute('UPDATE channels SET last_error=? WHERE username=?',
-                                       (f'only the newest {len(posts)} posts were readable '
-                                        '(page cap reached)', user))
-                    new += len(posts)
-                except Exception as e:              # noqa: BLE001
-                    errors[user] = str(e)[:300]
-                    mark_error(path, user, str(e))
-                done += 1
-                with connect(path) as db:
-                    db.execute('UPDATE jobs SET done=?, new_posts=?, seen_posts=? WHERE id=?',
-                               (done, new, new, job))
-                time.sleep(CHANNEL_SLEEP)
-            state = 'done' if not errors or new or seen else 'done_with_errors'
-            with connect(path) as db:
-                db.execute('UPDATE jobs SET state=?, finished=?, new_posts=?, error=?, current=? '
-                           'WHERE id=?',
-                           (state, now(), new,
-                            '; '.join(f'{k}: {v}' for k, v in errors.items())[:1000], '', job))
-        except Exception as e:                      # noqa: BLE001
-            with connect(path) as db:
-                db.execute('UPDATE jobs SET state=?, finished=?, error=? WHERE id=?',
-                           ('failed', now(), str(e)[:800], job))
-
-    threading.Thread(target=run, name='tg-sync', daemon=True).start()
+        db.executemany('INSERT OR IGNORE INTO job_items(job_id,username) VALUES(?,?)',
+                       [(job, u) for u in targets])
+    _spawn(path, job, full)
     return job
+
+
+def resume_all(path):
+    """Restart jobs that a shutdown interrupted; finished channels are skipped."""
+    with connect(path) as db:
+        rows = [dict(r) for r in db.execute(
+            "SELECT * FROM jobs WHERE state='running' ORDER BY id")]
+        for r in rows:
+            db.execute("UPDATE job_items SET state='pending' WHERE job_id=? AND state='running'",
+                       (r['id'],))
+    started = []
+    for r in rows:
+        with connect(path) as db:
+            left = db.execute("SELECT count(*) FROM job_items WHERE job_id=? "
+                              "AND state!='done'", (r['id'],)).fetchone()[0]
+        if not left:
+            with connect(path) as db:
+                db.execute("UPDATE jobs SET state='done', finished=? WHERE id=?",
+                           (now(), r['id']))
+            continue
+        if _spawn(path, r['id'], r['mode'] == 'full'):
+            started.append(r['id'])
+    return started
 
 
 def job_status(path, job):
     with connect(path) as db:
         row = db.execute('SELECT * FROM jobs WHERE id=?', (job,)).fetchone()
-    return dict(row) if row else None
+        if not row:
+            return None
+        out = dict(row)
+        out['remaining'] = db.execute(
+            "SELECT count(*) FROM job_items WHERE job_id=? AND state!='done'",
+            (job,)).fetchone()[0]
+        out['items'] = [dict(r) for r in db.execute(
+            'SELECT username,state,pages,posts,error FROM job_items '
+            'WHERE job_id=? ORDER BY rowid', (job,))]
+    return out
 
 
 # ------------------------------------------------------------------- views ---

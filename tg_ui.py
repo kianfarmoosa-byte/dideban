@@ -37,7 +37,8 @@ def _job_box(job):
         f'<p>کار #{job["id"]} — {E(state)} — {job["done"]} از {job["total"]} کانال</p>'
         f'<div class="bar"><span style="width:{pct}%"></span></div>'
         f'<p class="mini">در حال خواندن: {E(job.get("current") or "—")} · '
-        f'{job.get("pages") or 0} صفحه · پست تازه: {job["new_posts"]} · خطا: '
+        f'{job.get("pages") or 0} صفحه · باقی‌مانده: {job.get("remaining", 0)} کانال · '
+        f'پست تازه: {job["new_posts"]} · خطا: '
         f'{E(job["error"][:300]) if job["error"] else "ندارد"}</p></div>')
     return ui.box('وضعیت استخراج', body)
 
@@ -70,7 +71,9 @@ def page(dbpath, p, tok, mode):
         + '</div>'
         '<p class="mini">به‌روزرسانی فقط پست‌های تازه را می‌آورد و سریع است؛ استخراج کامل کل '
         'تاریخ کانال را صفحه‌به‌صفحه می‌خواند و زمان بیشتری می‌برد. هر دو در پس‌زمینه اجرا '
-        'می‌شوند و صفحه را قفل نمی‌کنند.</p>'
+        'می‌شوند و صفحه را قفل نمی‌کنند. اگر برنامه بسته یا ری‌استارت شود، کار '
+        'نیمه‌تمام خودکار از همان صفحهٔ آخر ادامه می‌یابد و کانال‌های تمام‌شده دوباره '
+        'خوانده نمی‌شوند.</p>'
         '<div class="row"><a class="btn" href="/tg-xlsx">دانلود اکسل همه کانال‌ها</a>'
         '<a class="btn alt" href="/telegram?channel=">تازه‌سازی این صفحه</a></div>'))
 

@@ -160,6 +160,12 @@ def main():
     if cfg.sync:print(jd(collect.poll(path)));return
     try:s=make_server(path,cfg.port,mode)
     except OSError:ap.error('Cannot bind to loopback. Close the other instance or choose --port 8766.')
+    if mode=='live':
+        # A pull interrupted by a restart continues from its saved page pointer.
+        try:
+            resumed=tg.resume_all(tg.db_path(path))
+            if resumed:print('Resuming extraction job(s):',resumed,flush=True)
+        except Exception:traceback.print_exc()
     stop=threading.Event()
     def tick():
         while not stop.is_set():
