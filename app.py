@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Dideban local single-user server. Python >=3.9. No external packages for the core."""
-import argparse,threading,webbrowser,secrets,io,sys,tempfile,time,traceback
+import argparse,threading,webbrowser,secrets,io,re,sys,tempfile,time,traceback
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 from urllib.parse import urlsplit,parse_qs,quote
 from contextlib import closing
-import collect,market,screens as ui,radar,radar_ui as ru
+import collect,market,screens as ui,radar,radar_ui as ru,tg,tg_ui as tgui
 from store import *
 def csvbytes(rows):
     # Spreadsheet formula guard; JSON preserves the exact original values.
@@ -47,7 +47,14 @@ class Web(BaseHTTPRequestHandler):
                 elif u.path=='/market':b=ui.marketpage(db,tok);title='رصد بازار'
                 elif u.path=='/market-template':return self.reply(csvbytes([market.FIELDS]),'text/csv; charset=utf-8',name='market-template.csv')
                 elif u.path=='/research':b=ui.research(db);title='سنجش هشدارها'
-                elif u.path=='/help':b=ui.hero('راهنما','کار با دیده‌بان بار','از یک سند عمومی شروع کن و تا بازبینی قابل‌ممیزی ادامه بده.')+ui.box('راهنمای بهره‌برداری',ui.HELP);title='راهنما'
+                elif u.path=='/telegram':b=tgui.page(tg.db_path(self.server.path),p,tok,mode);title='کشف بار تلگرام'
+                elif u.path=='/tg-xlsx':
+                    data,ov=tg.export_xlsx(tg.db_path(self.server.path),p.get('channel',''))
+                    return self.reply(data,'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',name=tg.export_name())
+                elif u.path=='/tg-status.json':
+                    st=tg.job_status(tg.db_path(self.server.path),int(p.get('job') or 0))
+                    return self.reply(jd(st),'application/json; charset=utf-8',name='tg-job.json')
+                elif u.path=='/help':b=ui.hero('راهنما','کار با سامانه کشف بار هوشمند','از یک سند عمومی شروع کن و تا بازبینی قابل‌ممیزی ادامه بده.')+ui.box('راهنمای بهره‌برداری',ui.HELP);title='راهنما'
                 elif u.path=='/backup.sqlite':
                     with tempfile.TemporaryDirectory() as td:
                         path=Path(td)/'backup.sqlite';other=sqlite3.connect(path);db.backup(other);other.close();data=path.read_bytes()
@@ -98,6 +105,19 @@ class Web(BaseHTTPRequestHandler):
                 elif act=='/feed':
                     if self.server.mode=='demo':raise ValueError('شبکه در محیط تمرینی غیرفعال است.')
                     msg=collect.configure(db,p);red='/sources'
+                elif act=='/tg-sync':
+                    if self.server.mode=='demo':raise ValueError('استخراج تلگرام در محیط تمرینی غیرفعال است؛ با --live اجرا کن.')
+                    tp=tg.db_path(self.server.path);full=p.get('mode')=='full';scope=p.get('scope','all')
+                    chans=[p['channel']] if scope=='one' and p.get('channel') else None
+                    known=[c['username'] for c in tg.overview(tp)['channels']]
+                    if chans and chans[0] not in known:raise ValueError('این کانال در فهرست نیست.')
+                    job=tg.start_job(tp,full=full,channels=chans);msg='استخراج در پس‌زمینه آغاز شد؛ صفحه خودکار تازه می‌شود.';red='/telegram?job='+str(job)
+                elif act=='/tg-add':
+                    uname=str(p.get('username','')).strip().lstrip('@')
+                    if not re.fullmatch(r'[A-Za-z][A-Za-z0-9_]{3,31}',uname):raise ValueError('نام کاربری کانال معتبر نیست (۴ تا ۳۲ نویسه لاتین/رقم/زیرخط).')
+                    tp=tg.db_path(self.server.path)
+                    with closing(connect(tp)) as tdb,tdb:tdb.execute('INSERT OR IGNORE INTO channels(username,url) VALUES(?,?)',(uname,'https://t.me/'+uname))
+                    msg='کانال افزوده شد؛ برای دریافت پست‌ها دکمهٔ به‌روزرسانی را بزن.';red='/telegram'
                 elif act=='/disable':db.execute('UPDATE feeds SET active=0 WHERE id=?',(i,));log(db,'feed_disabled',None,'کاربر محلی',str(i));msg='اتصال متوقف شد';red='/sources'
                 else:
                     if act=='/work':msg=update_work(db,i,p)
@@ -117,6 +137,7 @@ def database(path,demo):
     backup=radar.preflight(path,demo)
     if backup:print('Verified pre-upgrade backup:',backup,flush=True)
     init(path,demo)
+    tg.init(tg.db_path(path))
     with closing(connect(path)) as db,db:
         collect.schema(db);market.schema(db)
         if demo and not db.execute("SELECT 1 FROM meta WHERE k='market_demo'").fetchone():
@@ -146,7 +167,7 @@ def main():
             except Exception:traceback.print_exc()
             stop.wait(1800)
     if cfg.auto:threading.Thread(target=tick,daemon=True).start()
-    u=f'http://127.0.0.1:{s.server_port}/';print('Dideban',VERSION,mode,'|',u,'| database:',path,flush=True)
+    u=f'http://127.0.0.1:{s.server_port}/';print('KashfBar',VERSION,mode,'|',u,'| database:',path,flush=True)
     if not cfg.no_browser:threading.Timer(.25,lambda:webbrowser.open(u)).start()
     try:s.serve_forever()
     except KeyboardInterrupt:pass
